@@ -36,6 +36,8 @@ All notable changes to this project are documented here. Format loosely follows
 - Re-installing no longer asks for a password if the udev rule is unchanged.
 
 ### Added
+- **`3402:0406` coolers are detected automatically** and covered by the udev rule. Not yet
+  confirmed on hardware: they are expected to use the same protocol as `3402:0407`.
 - Installs on systems without systemd (you start `aw5d-lcd` yourself) and with `doas`.
 - Clock speed falls back to `/proc/cpuinfo` without a cpufreq driver; `cpu_thermal` sensors work.
 - CI runs on Python 3.8 as well as the latest, and lints the shell scripts.

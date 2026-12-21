@@ -2,7 +2,7 @@
 """
 aw5d-lcd — drive the iBUYPOWER AW5D AIO cooler's round LCD from Linux.
 
-The AW5D liquid cooler (USB ``3402:0407``) exposes its round display as a plain
+The AW5D liquid cooler (USB ``3402:0407`` or ``3402:0406``) exposes its round display as a plain
 USB-HID device that binds to ``hid-generic`` at ``/dev/hidrawN``.  The stock
 "digital gauge" theme (big temperature number, spinning fan, coloured arc/bars)
 is drawn and *animated by the cooler's own firmware* — the host does not stream
@@ -51,7 +51,10 @@ import sys
 import time
 
 VENDOR_ID = 0x3402
-PRODUCT_ID = 0x0407
+# 0407 ("CoolerMaster") is the unit the protocol was captured from; 0406 ("Levelplay") is
+# its sibling.  Keep in step with udev/99-aw5d-lcd.rules, which grants access by ID.
+PRODUCT_IDS = (0x0407, 0x0406)
+DEVICE_IDS = " or ".join(f"{VENDOR_ID:04x}:{pid:04x}" for pid in PRODUCT_IDS)  # for messages
 
 REPORT_ID = 0x10
 REPORT_LEN = 64  # report id + 63 payload bytes
@@ -120,10 +123,11 @@ def _hid_ids(uevent: str) -> tuple[int, int] | None:
     return (int(m.group(1), 16), int(m.group(2), 16)) if m else None
 
 
-def find_hidraw(vid: int = VENDOR_ID, pid: int = PRODUCT_ID) -> str | None:
-    """Return ``/dev/hidrawN`` for the first HID node matching *vid*:*pid*."""
+def find_hidraw() -> str | None:
+    """Return ``/dev/hidrawN`` for the first HID node that is a supported cooler."""
     for path in sorted(glob.glob(f"{SYSFS}/class/hidraw/hidraw*")):
-        if _hid_ids(os.path.join(path, "device", "uevent")) == (vid, pid):
+        ids = _hid_ids(os.path.join(path, "device", "uevent"))
+        if ids and ids[0] == VENDOR_ID and ids[1] in PRODUCT_IDS:
             return "/dev/" + os.path.basename(path)
     return None
 
@@ -288,7 +292,7 @@ def open_device(path: str) -> int:
     if ids[0] != VENDOR_ID:
         raise OSError(errno.ENODEV, f"HID device {ids[0]:04x}:{ids[1]:04x} is not an AW5 "
                                     f"cooler (vendor {VENDOR_ID:04x}), refusing to write to it")
-    if ids[1] != PRODUCT_ID:
+    if ids[1] not in PRODUCT_IDS:
         log(f"NOTE: {ids[0]:04x}:{ids[1]:04x} is an untested variant")
     return os.open(path, os.O_WRONLY)
 
@@ -389,7 +393,7 @@ def run(args: argparse.Namespace) -> int:
         if fd < 0:
             dev_path = args.device or find_hidraw()
             if not dev_path:
-                problem(f"device {VENDOR_ID:04x}:{PRODUCT_ID:04x} not found; will keep looking")
+                problem(f"device {DEVICE_IDS} not found; will keep looking")
                 return False
             try:
                 fd = open_device(dev_path)
@@ -482,7 +486,7 @@ def doctor() -> int:
            "the driver needs Python 3.8+ (uses bytes.hex separator); please upgrade")
 
     dev = find_hidraw()
-    ok &= _check(f"cooler HID device {VENDOR_ID:04x}:{PRODUCT_ID:04x}", dev is not None,
+    ok &= _check(f"cooler HID device {DEVICE_IDS}", dev is not None,
                  dev or "NOT FOUND",
                  "is the cooler's USB header plugged in? check `lsusb | grep -i 3402`")
 
@@ -610,7 +614,7 @@ def parse_args(argv=None) -> argparse.Namespace:
                    help="seconds between frames (default: 1.0, or $AW5D_INTERVAL). The panel "
                         "refreshes ~1 Hz; values below ~0.5s add traffic with no visible benefit.")
     p.add_argument("-d", "--device", metavar="PATH",
-                   help="hidraw node to use (default: auto-detect 3402:0407)")
+                   help=f"hidraw node to use (default: auto-detect {DEVICE_IDS})")
     p.add_argument("--temp-input", metavar="PATH",
                    help="override the CPU temperature sysfs tempN_input path")
     p.add_argument("--once", action="store_true",
@@ -633,7 +637,7 @@ def main(argv=None) -> int:
     if args.command == "list" or args.list:
         dev = find_hidraw()
         temp_input = find_cpu_temp_input()
-        print(f"device       : {dev or 'NOT FOUND'}  ({VENDOR_ID:04x}:{PRODUCT_ID:04x})")
+        print(f"device       : {dev or 'NOT FOUND'}  ({DEVICE_IDS})")
         print(f"temp sensor  : {temp_input or 'NOT FOUND'}")
         if temp_input:
             print(f"  current    : {_try_temp(temp_input)}")

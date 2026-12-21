@@ -7,7 +7,8 @@ body:
     attributes:
       value: |
         Thanks for helping widen hardware support! Only `3402:0407` ("CoolerMaster")
-        is confirmed today. A couple of quick commands tell us everything we need.
+        is confirmed today
+        (`3402:0406` is auto-detected, but we need reports). A couple of quick commands tell us everything we need.
   - type: input
     id: lsusb
     attributes:
