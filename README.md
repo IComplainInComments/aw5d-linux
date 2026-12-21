@@ -56,7 +56,8 @@ cooler's `hidraw` node:
 
 There is **no handshake, wake, or init packet** — you open the device and write.
 Sensors come from sysfs: `k10temp` (Tctl) for temperature, `/proc/stat` for
-usage, `cpufreq` for the average core clock. Everything is Python 3 standard
+usage, `cpufreq` for the average core clock (or `/proc/cpuinfo` if there is no
+cpufreq driver). Everything is Python 3 standard
 library — no pip dependencies.
 
 ## Requirements
@@ -89,6 +90,11 @@ lingering — so the screen updates on boot and keeps going even if you never lo
 graphically (or your compositor crashes to the desktop).
 
 Uninstall with `./install.sh --uninstall` (or `just uninstall`).
+
+**No systemd?** (Alpine, Void, Artix, Gentoo/OpenRC…) The installer still sets up the
+driver, the `aw5d-lcd` command and the udev rule, then leaves starting it to you: have your
+init system or desktop autostart run `~/.local/bin/aw5d-lcd`. The installer needs `bash`,
+plus `sudo` or `doas` for the udev rule.
 
 ### Bazzite / SteamOS / atomic distros
 
@@ -137,6 +143,9 @@ aw5d-lcd --verbose
 
 Useful flags: `--interval SECONDS`, `--device /dev/hidrawN`,
 `--temp-input /sys/class/hwmon/hwmonN/tempN_input`, `--version`.
+
+`--device` only accepts a `hidraw` node from this cooler's vendor (`3402`), because
+`hidrawN` numbers move around and yesterday's cooler can be today's keyboard.
 
 On Bazzite/SteamOS the same actions are available via `just` — `just doctor`,
 `just list`, `just logs`, `just set-interval 2`.
@@ -195,6 +204,10 @@ curl -fsSL https://raw.githubusercontent.com/claygorman/aw5d-linux/main/bootstra
 git pull && ./install.sh          # or:  just update
 ```
 
+All three restart the service on the new code. The first two keep a checkout in
+`~/.local/share/aw5d-lcd-src` (override with `AW5D_SRC_DIR`) and stop rather than touch a
+directory that holds anything else, or local changes.
+
 Your `~/.config/aw5d-lcd.env` (interval, etc.) is never overwritten, so your settings
 survive updates. To pin a version, just don't run the update — or check out a tag
 (`git checkout v1.0.0`).
@@ -204,7 +217,11 @@ survive updates. To pin a version, just don't run the update — or check out a 
 The udev rule (`udev/99-aw5d-lcd.rules`) sets the AW5D's `hidraw` node to `0666`
 so a non-root (and lingering, session-less) service can drive it. It's an
 internal cooler display, not a security boundary; adjust the mode/group if your
-threat model differs.
+threat model differs. In practice `0666` means any program or user on the machine can
+write to the cooler's display controller.
+
+The service itself runs sandboxed: no new privileges, no namespaces, and no network
+sockets (see [`systemd/aw5d-lcd.service`](systemd/aw5d-lcd.service)).
 
 ## Contributing
 
