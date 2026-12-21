@@ -9,6 +9,7 @@ the hardware-facing ones use a fake /sys + /proc tree in a temp dir. Run with:
 import contextlib
 import io
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -185,6 +186,22 @@ class DiscoveryTest(FakeKernelTest):
         self.put_hidraw(3, self.COOLER)
         self.assertEqual(a.find_hidraw(), "/dev/hidraw3")
 
+    def test_finds_every_supported_product(self):
+        for n, pid in enumerate(a.PRODUCT_IDS):
+            with self.subTest(pid=f"{pid:04x}"):
+                self.put_hidraw(n, f"0003:00003402:{pid:08X}")
+                self.assertEqual(a.find_hidraw(), f"/dev/hidraw{n}")
+                shutil.rmtree(self.root + "/sys/class/hidraw")
+
+    def test_same_vendor_but_unsupported_product_is_not_auto_selected(self):
+        self.put_hidraw(0, "0003:00003402:00000405")
+        self.assertIsNone(a.find_hidraw())
+
+    def test_udev_rule_covers_every_supported_product(self):
+        with open(os.path.join(ROOT, "udev", "99-aw5d-lcd.rules")) as fh:
+            ids = re.search(r'ATTRS\{idProduct\}=="([^"]+)"', fh.read()).group(1)
+        self.assertEqual({int(x, 16) for x in ids.split("|")}, set(a.PRODUCT_IDS))
+
     def test_none_when_absent(self):
         self.put_hidraw(0, "0003:0000046D:0000C52B")
         self.assertIsNone(a.find_hidraw())
@@ -265,11 +282,11 @@ class OpenDeviceTest(FakeKernelTest):
             a.open_device("/dev/null")
 
     def test_accepts_the_cooler_and_untested_variants(self):
-        for pid in ("0407", "0406"):
+        for pid in ("0407", "0406", "0405"):
             self.identify(f"0003:00003402:0000{pid}")
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 os.close(a.open_device("/dev/null"))
-            self.assertEqual("untested variant" in out.getvalue(), pid != "0407")
+            self.assertEqual("untested variant" in out.getvalue(), pid == "0405")
 
 
 class IntervalTest(unittest.TestCase):

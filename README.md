@@ -62,7 +62,8 @@ library — no pip dependencies.
 
 ## Requirements
 
-- Linux with the cooler on USB (`lsusb` shows `ID 3402:0407`)
+- Linux with the cooler on USB (`lsusb` shows `ID 3402:0407`, or `3402:0406` — auto-detected, but not
+  yet confirmed on hardware)
 - Python 3.8+
 - An AMD Ryzen box for the temperature sensor out of the box (`k10temp` /
   `zenpower`); Intel `coretemp` is also probed. Any CPU works if you point
@@ -226,7 +227,7 @@ sockets (see [`systemd/aw5d-lcd.service`](systemd/aw5d-lcd.service)).
 ## Contributing
 
 Contributions welcome — especially **reports for other AW5-family variants**
-(`1029` / `1030`, or anything that isn't `3402:0407`). See
+(`3402:0405` / `3402:0406`, or anything that isn't `3402:0407`). See
 [CONTRIBUTING.md](CONTRIBUTING.md) for how to report a variant and the clean-room rule,
 and [RESEARCH.md](RESEARCH.md) for the protocol and how it was reverse-engineered.
 
