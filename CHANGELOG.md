@@ -36,9 +36,9 @@ All notable changes to this project are documented here. Format loosely follows
 - Re-installing no longer asks for a password if the udev rule is unchanged.
 
 ### Added
-- **`3402:0406` coolers are recognised, but not driven yet.** A real unit showed that they have no
-  report `0x10`, so the driver and `doctor` say so instead of sending it. The driver now reads
-  each variant's report descriptor to find its display interface and check what it accepts.
+- **Support for `3402:0406` ("Levelplay") coolers**, which use a different protocol: five pages of
+  feature report `0x07`. The driver reads the device's report descriptor to find the display
+  interface and choose the protocol, and sends nothing to a device that declares neither.
 - Installs on systems without systemd (you start `aw5d-lcd` yourself) and with `doas`.
 - Clock speed falls back to `/proc/cpuinfo` without a cpufreq driver; `cpu_thermal` sensors work.
 - CI runs on Python 3.8 as well as the latest, and lints the shell scripts.

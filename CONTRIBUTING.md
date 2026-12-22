@@ -4,9 +4,8 @@ Thanks for helping make the iBUYPOWER AW5 / AW5D usable on Linux!
 
 ## Reporting a new cooler variant
 
-Only PID `0x0407` ("CoolerMaster") is confirmed so far; `0x0406` uses a different
-protocol that isn't implemented yet. If you have a
-`0x0405` / `0x0406` ("Levelplay") or any other AW5-family unit, please open a
+PIDs `0x0407` ("CoolerMaster") and `0x0406` ("Levelplay") are supported. If you have a
+`0x0405` or any other AW5-family unit, please open a
 **New device variant** issue with:
 
 - your `lsusb` line (the `xxxx:xxxx` ID),
