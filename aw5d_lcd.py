@@ -51,8 +51,10 @@ import sys
 import time
 
 VENDOR_ID = 0x3402
-# 0407 ("CoolerMaster") is the unit the protocol was captured from; 0406 ("Levelplay") is
-# its sibling.  Keep in step with udev/99-aw5d-lcd.rules, which grants access by ID.
+# 0407 ("CoolerMaster") is the unit the protocol was captured from.  0406 ("Levelplay") is
+# recognised but can't be driven yet: it has no report 0x10 (see RESEARCH.md).
+# Keep in step with udev/99-aw5d-lcd.rules, which grants access by ID.
+CONFIRMED_PID = 0x0407
 PRODUCT_IDS = (0x0407, 0x0406)
 DEVICE_IDS = " or ".join(f"{VENDOR_ID:04x}:{pid:04x}" for pid in PRODUCT_IDS)  # for messages
 
@@ -123,11 +125,61 @@ def _hid_ids(uevent: str) -> tuple[int, int] | None:
     return (int(m.group(1), 16), int(m.group(2), 16)) if m else None
 
 
+def _writable_reports(descriptor: bytes) -> set[tuple[str, int, int]]:
+    """Return the (kind, usage page, report ID) of each output/feature report declared."""
+    found = set()
+    page = report_id = i = 0
+    while i < len(descriptor):
+        prefix = descriptor[i]
+        if prefix == 0xFE:  # long item: its data length is in the next byte
+            i += 3 + (descriptor[i + 1] if i + 1 < len(descriptor) else 0)
+            continue
+        size = (0, 1, 2, 4)[prefix & 3]
+        value = int.from_bytes(descriptor[i + 1:i + 1 + size], "little")
+        tag = prefix & 0xFC
+        if tag == 0x04:
+            page = value
+        elif tag == 0x84:
+            report_id = value
+        elif tag == 0x90:
+            found.add(("output", page, report_id))
+        elif tag == 0xB0:
+            found.add(("feature", page, report_id))
+        i += 1 + size
+    return found
+
+
+def _device_reports(hid_dir: str) -> set[tuple[str, int, int]]:
+    try:
+        return _writable_reports(_read_once(os.path.join(hid_dir, "report_descriptor")))
+    except OSError:
+        return set()
+
+
+def _protocol_problem(hid_dir: str, pid: int) -> str | None:
+    """Say why our report must not be sent to this device, or None if it is fine.
+
+    Other AW5 variants may be a different design behind the same vendor ID, so ask the
+    device: unless it is the confirmed unit, it has to declare the report we send.
+    """
+    if pid == CONFIRMED_PID or any(
+            kind == "output" and rid == REPORT_ID for kind, _, rid in _device_reports(hid_dir)):
+        return None
+    return (f"{VENDOR_ID:04x}:{pid:04x} does not accept report 0x{REPORT_ID:02x}; its display "
+            "uses a different protocol that this driver does not support yet")
+
+
 def find_hidraw() -> str | None:
-    """Return ``/dev/hidrawN`` for the first HID node that is a supported cooler."""
+    """Return ``/dev/hidrawN`` for the first HID node that is a supported cooler's display."""
     for path in sorted(glob.glob(f"{SYSFS}/class/hidraw/hidraw*")):
-        ids = _hid_ids(os.path.join(path, "device", "uevent"))
-        if ids and ids[0] == VENDOR_ID and ids[1] in PRODUCT_IDS:
+        hid_dir = os.path.join(path, "device")
+        ids = _hid_ids(os.path.join(hid_dir, "uevent"))
+        if not ids or ids[0] != VENDOR_ID or ids[1] not in PRODUCT_IDS:
+            continue
+        # 0406 also has a keyboard interface.  The display is the one with a writable
+        # report on a vendor-defined usage page.
+        if ids[1] == CONFIRMED_PID or any(
+                page >= 0xFF00 for _, page, _ in _device_reports(hid_dir)):
             return "/dev/" + os.path.basename(path)
     return None
 
@@ -279,20 +331,24 @@ def open_device(path: str) -> int:
 
     hidrawN numbers move between boots and replugs, so a fixed ``--device`` can end
     up naming a keyboard, and a typo can name any file at all.  Refuse those rather
-    than write to them.  Other products from the same vendor are allowed, so that
-    untested AW5 variants can still be tried with ``--device``.
+    than write to them.  Other products from the same vendor are allowed if they
+    declare our report, so that untested AW5 variants can be tried with ``--device``.
     """
     st = os.stat(path)
     ids = None
     if stat.S_ISCHR(st.st_mode):
         major, minor = os.major(st.st_rdev), os.minor(st.st_rdev)
-        ids = _hid_ids(f"{SYSFS}/dev/char/{major}:{minor}/device/uevent")
+        hid_dir = f"{SYSFS}/dev/char/{major}:{minor}/device"
+        ids = _hid_ids(f"{hid_dir}/uevent")
     if ids is None:
         raise OSError(errno.ENODEV, "not a hidraw device, refusing to write to it")
     if ids[0] != VENDOR_ID:
         raise OSError(errno.ENODEV, f"HID device {ids[0]:04x}:{ids[1]:04x} is not an AW5 "
                                     f"cooler (vendor {VENDOR_ID:04x}), refusing to write to it")
-    if ids[1] not in PRODUCT_IDS:
+    unsupported = _protocol_problem(hid_dir, ids[1])
+    if unsupported:
+        raise OSError(errno.ENOTSUP, unsupported)
+    if ids[1] != CONFIRMED_PID:
         log(f"NOTE: {ids[0]:04x}:{ids[1]:04x} is an untested variant")
     return os.open(path, os.O_WRONLY)
 
@@ -491,6 +547,11 @@ def doctor() -> int:
                  "is the cooler's USB header plugged in? check `lsusb | grep -i 3402`")
 
     if dev is not None:
+        hid_dir = f"{SYSFS}/class/hidraw/{os.path.basename(dev)}/device"
+        ids = _hid_ids(f"{hid_dir}/uevent")
+        unsupported = _protocol_problem(hid_dir, ids[1]) if ids else "device disappeared"
+        ok &= _check("display protocol", not unsupported, unsupported or "supported",
+                     "nothing is sent to this cooler; the screen will stay as it is")
         writable = os.access(dev, os.W_OK)
         ok &= _check(f"{dev} writable", writable, "yes" if writable else "PERMISSION DENIED",
                      f"install the udev rule (udev/99-aw5d-lcd.rules) or: sudo chmod 0666 {dev}")
