@@ -72,6 +72,57 @@ class BuildPacketTest(unittest.TestCase):
                 self.assertTrue(0 <= b <= 255)
 
 
+class BuildPagesTest(unittest.TestCase):
+    """The 3402:0406 protocol."""
+
+    def test_reference_reading(self):
+        # 46 C, 46 %, 2468 MHz: a reading documented as shown correctly by a real panel,
+        # with 4 blue, 3 green and 4 orange bars lit.
+        pages = a.build_pages(46, 2468, 46)
+        self.assertEqual([p[:8].hex() for p in pages], [
+            "0700000406400004", "0701000406000301", "0702000204000000",
+            "0703020406080400", "0704000909000200"])
+        for page in pages:
+            self.assertEqual(len(page), a.REPORT_LEN)
+            self.assertEqual(page[8:], bytes(a.REPORT_LEN - 8))
+
+    def test_out_of_range_values_still_give_valid_digits_and_gauges(self):
+        for u, m, t in [(0, 0, 0), (-5, -5, -5), (100, 9999, 99), (250, 70000, 300)]:
+            pages = a.build_pages(u, m, t)
+            digits = pages[0][3:5] + pages[1][3:5] + pages[3][2:6]
+            self.assertTrue(all(d <= 9 for d in digits), (u, m, t))
+            self.assertLessEqual(pages[0][7], 12)
+            self.assertLessEqual(pages[1][6], 6)
+            self.assertLessEqual(pages[3][6], 9)
+            self.assertIn(pages[4][6], (1, 2, 3, 4))
+        self.assertEqual(pages[0][3:5] + pages[1][3:5] + pages[3][2:6], b"\x09" * 8)
+
+
+class SendFramesTest(unittest.TestCase):
+    def test_pages_go_out_in_order_as_feature_reports(self):
+        calls = []
+        real = a.fcntl.ioctl, a.time.sleep
+        a.fcntl.ioctl = lambda fd, request, data: calls.append((fd, request, data))
+        a.time.sleep = lambda s: calls.append(s)
+        try:
+            pages = a.build_pages(46, 2468, 46)
+            a.send_frames(5, a.PAGED_REPORT, pages)
+        finally:
+            a.fcntl.ioctl, a.time.sleep = real
+        # 0xC0404806 is HIDIOCSFEATURE(64) in the kernel headers.
+        self.assertEqual([c for c in calls if isinstance(c, tuple)],
+                         [(5, 0xC0404806, page) for page in pages])
+        self.assertEqual(calls[1::2], [a.PAGE_GAP] * 4)
+
+    def test_status_report_is_a_single_write(self):
+        r, w = os.pipe()
+        self.addCleanup(os.close, r)
+        self.addCleanup(os.close, w)
+        frames = a.build_frames(a.STATUS_REPORT, 8, 3753, 59)
+        a.send_frames(w, a.STATUS_REPORT, frames)
+        self.assertEqual(os.read(r, 4096), a.build_packet(8, 3753, 59))
+
+
 class CpuUsageTest(unittest.TestCase):
     def test_half_busy(self):
         # dtotal=100, didle=50 -> 50%
@@ -309,17 +360,21 @@ class OpenDeviceTest(FakeKernelTest):
         with self.assertRaises(OSError):
             a.open_device("/dev/null")
 
-    def test_refuses_a_variant_that_does_not_declare_our_report(self):
-        for desc in (DESC_0406_KEYBOARD, DESC_0406_DISPLAY, b""):
+    def test_refuses_an_interface_without_a_known_report(self):
+        for desc in (DESC_0406_KEYBOARD, b""):
             self.identify("0003:00003402:00000406", desc)
-            with self.assertRaisesRegex(OSError, "does not accept report 0x10"):
+            with self.assertRaisesRegex(OSError, "accepts no display report"):
                 a.open_device("/dev/null")
 
-    def test_accepts_the_cooler_and_variants_that_declare_our_report(self):
-        for pid, desc in (("0407", b""), ("0405", DESC_REPORT_10)):
+    def test_protocol_follows_what_the_device_declares(self):
+        for pid, desc, protocol in (("0407", b"", a.STATUS_REPORT),
+                                    ("0406", DESC_0406_DISPLAY, a.PAGED_REPORT),
+                                    ("0405", DESC_REPORT_10, a.STATUS_REPORT)):
             self.identify(f"0003:00003402:0000{pid}", desc)
             with contextlib.redirect_stdout(io.StringIO()) as out:
-                os.close(a.open_device("/dev/null"))
+                fd, chosen = a.open_device("/dev/null")
+            os.close(fd)
+            self.assertEqual(chosen, protocol)
             self.assertEqual("untested variant" in out.getvalue(), pid == "0405")
 
 

@@ -21,6 +21,9 @@ an image for it.  All the host has to do is push **one 64-byte HID output report
     byte 12     = 0xF0 normal / 0xF9 under high load (styling flag)
     bytes 13-63 = 0x00 padding
 
+That is the ``3402:0407``.  The ``3402:0406`` takes the same readings in a different
+shape: five pages of HID feature report 0x07 (see ``build_pages``).
+
 There is **no handshake / wake / init packet** — open the hidraw node and write.
 (Confirmed by capturing the vendor helper's full connect sequence: the only
 device I/O is a single ``write()`` of this report, repeated ~1/sec.)
@@ -42,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import errno
+import fcntl
 import glob
 import os
 import re
@@ -51,15 +55,21 @@ import sys
 import time
 
 VENDOR_ID = 0x3402
-# 0407 ("CoolerMaster") is the unit the protocol was captured from.  0406 ("Levelplay") is
-# recognised but can't be driven yet: it has no report 0x10 (see RESEARCH.md).
-# Keep in step with udev/99-aw5d-lcd.rules, which grants access by ID.
+# 0407 ("CoolerMaster") is the unit the 0x10 protocol was captured from.  0406 ("Levelplay")
+# is a different design with its own protocol (see build_pages).  Keep in step with udev/99-aw5d-lcd.rules, which grants access by ID.
 CONFIRMED_PID = 0x0407
 PRODUCT_IDS = (0x0407, 0x0406)
 DEVICE_IDS = " or ".join(f"{VENDOR_ID:04x}:{pid:04x}" for pid in PRODUCT_IDS)  # for messages
 
 REPORT_ID = 0x10
 REPORT_LEN = 64  # report id + 63 payload bytes
+
+PAGE_REPORT_ID = 0x07  # 0406: feature report, sent as five pages
+PAGE_GAP = 0.015       # seconds between those pages
+
+# The two protocols
+STATUS_REPORT = "output report 0x10"
+PAGED_REPORT = "feature report 0x07"
 
 __version__ = "1.1.2"
 REPO_URL = "https://github.com/claygorman/aw5d-linux"
@@ -156,17 +166,21 @@ def _device_reports(hid_dir: str) -> set[tuple[str, int, int]]:
         return set()
 
 
-def _protocol_problem(hid_dir: str, pid: int) -> str | None:
-    """Say why our report must not be sent to this device, or None if it is fine.
+def _choose_protocol(hid_dir: str, pid: int) -> str | None:
+    """Return which protocol this device speaks, or None if it is neither.
 
-    Other AW5 variants may be a different design behind the same vendor ID, so ask the
-    device: unless it is the confirmed unit, it has to declare the report we send.
+    Variants can be a different design behind the same vendor ID, so ask the device:
+    nothing is sent to it unless its report descriptor declares the report we would send
+    (the unit the 0x10 protocol was captured from is taken as read).
     """
-    if pid == CONFIRMED_PID or any(
-            kind == "output" and rid == REPORT_ID for kind, _, rid in _device_reports(hid_dir)):
-        return None
-    return (f"{VENDOR_ID:04x}:{pid:04x} does not accept report 0x{REPORT_ID:02x}; its display "
-            "uses a different protocol that this driver does not support yet")
+    if pid == CONFIRMED_PID:
+        return STATUS_REPORT
+    reports = _device_reports(hid_dir)
+    if ("feature", 0xFF01, PAGE_REPORT_ID) in reports:
+        return PAGED_REPORT
+    if any(kind == "output" and rid == REPORT_ID for kind, _, rid in reports):
+        return STATUS_REPORT
+    return None
 
 
 def find_hidraw() -> str | None:
@@ -309,6 +323,48 @@ def build_packet(usage: float, mhz: int, temp: float) -> bytes:
     return bytes(pkt)
 
 
+def _notches(value: float, low: float, high: float, notches: int) -> int:
+    """Scale *value* within low..high to a gauge level of 0..notches."""
+    return max(0, min(notches, int(round((value - low) / (high - low) * notches))))
+
+
+def build_pages(usage: float, mhz: int, temp: float) -> list[bytes]:
+    """Build the five report-0x07 pages that make up one refresh of a 3402:0406.
+
+    Byte 1 is the page number.  Numbers are sent as one decimal digit per byte (the panel
+    reads the low nibble), so temperature and usage stop at 99.  The gauges and the fan
+    icon are cosmetic: their scales are ours, chosen to look sensible.
+    """
+    u = max(0, min(100, int(round(usage))))
+    m = max(0, min(9999, int(round(mhz))))
+    t = max(0, min(99, int(round(temp))))
+    load = min(u, 99)
+
+    pages = [bytearray(REPORT_LEN) for _ in range(5)]
+    for n, page in enumerate(pages):
+        page[0], page[1] = PAGE_REPORT_ID, n
+
+    pages[0][3], pages[0][4] = divmod(t, 10)         # temperature: the big number
+    pages[0][5] = (load // 10) << 4                  # copy of the usage tens digit
+    pages[0][7] = _notches(t, 20, 100, 12)           # blue arc
+    pages[1][3], pages[1][4] = divmod(load, 10)      # usage %
+    pages[1][6] = _notches(u, 0, 100, 6)             # green usage bar
+    pages[1][7] = 0x01                               # constant, meaning unknown
+    pages[2][3], pages[2][4] = 0x02, 0x04            # constants, meaning unknown
+    pages[3][2:6] = bytes(int(d) for d in f"{m:04d}")  # clock, MHz
+    pages[3][6] = _notches(m, 0, 6000, 9)            # orange clock bar
+    pages[4][3], pages[4][4] = 0x09, 0x09            # constants, meaning unknown
+    pages[4][6] = min(4, 1 + u // 25)                # fan icon speed, 1 (slow) to 4 (fast)
+    return [bytes(page) for page in pages]
+
+
+def build_frames(protocol: str, usage: float, mhz: int, temp: float) -> list[bytes]:
+    """Build everything that has to be sent for one refresh."""
+    if protocol == PAGED_REPORT:
+        return build_pages(usage, mhz, temp)
+    return [build_packet(usage, mhz, temp)]
+
+
 # --------------------------------------------------------------------------- #
 # Driver loop
 # --------------------------------------------------------------------------- #
@@ -326,31 +382,50 @@ def _install_signal_handlers() -> None:
     signal.signal(signal.SIGTERM, handler)
 
 
-def open_device(path: str) -> int:
-    """Open *path* for writing, after checking that it really is one of these coolers.
+def device_protocol(path: str) -> str:
+    """Return the protocol of the cooler at *path*; raise OSError if it isn't one.
 
     hidrawN numbers move between boots and replugs, so a fixed ``--device`` can end
     up naming a keyboard, and a typo can name any file at all.  Refuse those rather
     than write to them.  Other products from the same vendor are allowed if they
-    declare our report, so that untested AW5 variants can be tried with ``--device``.
+    declare a report we know, so that untested AW5 variants can be tried.
     """
     st = os.stat(path)
     ids = None
     if stat.S_ISCHR(st.st_mode):
-        major, minor = os.major(st.st_rdev), os.minor(st.st_rdev)
-        hid_dir = f"{SYSFS}/dev/char/{major}:{minor}/device"
+        hid_dir = f"{SYSFS}/dev/char/{os.major(st.st_rdev)}:{os.minor(st.st_rdev)}/device"
         ids = _hid_ids(f"{hid_dir}/uevent")
     if ids is None:
         raise OSError(errno.ENODEV, "not a hidraw device, refusing to write to it")
+    name = f"{ids[0]:04x}:{ids[1]:04x}"
     if ids[0] != VENDOR_ID:
-        raise OSError(errno.ENODEV, f"HID device {ids[0]:04x}:{ids[1]:04x} is not an AW5 "
-                                    f"cooler (vendor {VENDOR_ID:04x}), refusing to write to it")
-    unsupported = _protocol_problem(hid_dir, ids[1])
-    if unsupported:
-        raise OSError(errno.ENOTSUP, unsupported)
-    if ids[1] != CONFIRMED_PID:
-        log(f"NOTE: {ids[0]:04x}:{ids[1]:04x} is an untested variant")
-    return os.open(path, os.O_WRONLY)
+        raise OSError(errno.ENODEV, f"HID device {name} is not an AW5 cooler "
+                                    f"(vendor {VENDOR_ID:04x}), refusing to write to it")
+    protocol = _choose_protocol(hid_dir, ids[1])
+    if protocol is None:
+        raise OSError(errno.ENOTSUP, f"this interface of {name} accepts no display report "
+                                     "known to this driver, refusing to write to it")
+    if ids[1] not in PRODUCT_IDS:
+        log(f"NOTE: {name} is an untested variant")
+    return protocol
+
+
+def open_device(path: str) -> tuple[int, str]:
+    """Open the cooler at *path*, returning (fd, protocol)."""
+    protocol = device_protocol(path)
+    return os.open(path, os.O_RDWR if protocol == PAGED_REPORT else os.O_WRONLY), protocol
+
+
+def send_frames(fd: int, protocol: str, frames: list[bytes]) -> None:
+    """Send one refresh, as built by :func:`build_frames`."""
+    if protocol == STATUS_REPORT:
+        os.write(fd, frames[0])
+        return
+    for n, frame in enumerate(frames):
+        if n:
+            time.sleep(PAGE_GAP)
+        # HIDIOCSFEATURE(len) from <linux/hidraw.h>: _IOC(READ|WRITE, 'H', 0x06, len)
+        fcntl.ioctl(fd, 0xC0004806 | len(frame) << 16, frame)
 
 
 def log(msg: str, *, verbose: bool = True) -> None:
@@ -380,6 +455,7 @@ def run(args: argparse.Namespace) -> int:
     interval = _checked_interval(args.interval)
 
     fd = -1
+    protocol = STATUS_REPORT
     prev_times = (0, 0)
     temp_input = args.temp_input
     next_search = 0.0  # time.monotonic() after which to look for a sensor again
@@ -431,7 +507,7 @@ def run(args: argparse.Namespace) -> int:
         A transient sensor error just skips this frame (the daemon must survive
         e.g. hwmon renumbering on suspend/resume) rather than crashing.
         """
-        nonlocal prev_times, fd, last_problem
+        nonlocal prev_times, fd, protocol, last_problem
         try:
             now_times = read_cpu_times()
             usage = cpu_usage_pct(prev_times, now_times)
@@ -441,24 +517,28 @@ def run(args: argparse.Namespace) -> int:
         except (OSError, ValueError, IndexError) as exc:
             problem(f"sensor read failed ({exc}); skipping frames until it recovers")
             return False
-        pkt = build_packet(usage, mhz, temp)
-        if args.verbose or args.dry_run:
-            log(f"usage={usage:5.1f}%  mhz={mhz:5d}  temp={temp:5.1f}C  ->  " + pkt[:13].hex(" "))
-        if args.dry_run:
-            return True
         if fd < 0:
             dev_path = args.device or find_hidraw()
-            if not dev_path:
+            if not dev_path and not args.dry_run:
                 problem(f"device {DEVICE_IDS} not found; will keep looking")
                 return False
             try:
-                fd = open_device(dev_path)
-                log(f"opened {dev_path}")
+                if args.dry_run:  # only look, to show what this cooler would be sent
+                    protocol = device_protocol(dev_path) if dev_path else STATUS_REPORT
+                else:
+                    fd, protocol = open_device(dev_path)
+                    log(f"opened {dev_path} ({protocol})")
             except OSError as exc:
                 problem(f"cannot open {dev_path}: {exc}")
                 return False
+        frames = build_frames(protocol, usage, mhz, temp)
+        if args.verbose or args.dry_run:
+            log(f"usage={usage:5.1f}%  mhz={mhz:5d}  temp={temp:5.1f}C  ->  "
+                + " | ".join(frame.rstrip(b"\0").hex(" ") for frame in frames))
+        if args.dry_run:
+            return True
         try:
-            os.write(fd, pkt)
+            send_frames(fd, protocol, frames)
         except OSError as exc:
             problem(f"write failed ({exc}); will reopen device")
             close_fd()
@@ -541,17 +621,18 @@ def doctor() -> int:
            f"{py} on {sys.platform}",
            "the driver needs Python 3.8+ (uses bytes.hex separator); please upgrade")
 
+    protocol = STATUS_REPORT
     dev = find_hidraw()
     ok &= _check(f"cooler HID device {DEVICE_IDS}", dev is not None,
                  dev or "NOT FOUND",
                  "is the cooler's USB header plugged in? check `lsusb | grep -i 3402`")
 
     if dev is not None:
-        hid_dir = f"{SYSFS}/class/hidraw/{os.path.basename(dev)}/device"
-        ids = _hid_ids(f"{hid_dir}/uevent")
-        unsupported = _protocol_problem(hid_dir, ids[1]) if ids else "device disappeared"
-        ok &= _check("display protocol", not unsupported, unsupported or "supported",
-                     "nothing is sent to this cooler; the screen will stay as it is")
+        try:
+            protocol = device_protocol(dev)
+            _check("display protocol", True, protocol)
+        except OSError as exc:
+            ok &= _check("display protocol", False, str(exc), "nothing will be sent to it")
         writable = os.access(dev, os.W_OK)
         ok &= _check(f"{dev} writable", writable, "yes" if writable else "PERMISSION DENIED",
                      f"install the udev rule (udev/99-aw5d-lcd.rules) or: sudo chmod 0666 {dev}")
@@ -580,7 +661,8 @@ def doctor() -> int:
     except (OSError, ValueError, IndexError):
         _check("CPU usage (/proc/stat)", None, "unreadable (no frames will be sent)")
 
-    print(f"[INFO] sample frame: {build_packet(0.0, mhz, temp)[:13].hex(' ')}")
+    for frame in build_frames(protocol, 0.0, mhz, temp):
+        print(f"[INFO] sample frame: {frame[:13].hex(' ')}")
 
     try:
         env = dict(os.environ)

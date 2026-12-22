@@ -166,8 +166,8 @@ them, so exact-match isn't needed).
 
 - **Custom-image / GIF "ScreenTime" mode** (a JPEG streamed over report `0x10`) is intentionally
   **out of scope** — only the firmware-drawn stock CPU gauge is implemented. PRs welcome.
-- **Other variants:** only PID `0x0407` ("CoolerMaster") is confirmed. The `0x0406`
-  (1030, "Levelplay") uses a different report, see [below](#the-0x0406-variant). The `0x0405` is
+- **Other variants:** the `0x0406` (1030, "Levelplay") uses a different protocol, described
+  [below](#the-0x0406-variant). The `0x0405` is
   **untested** — if you have one, please open an issue with your `lsusb` line and whether the gauge lights up.
 - **Non-AMD sensors:** temperature auto-detects `k10temp`/`zenpower`/`coretemp`; anything else
   works by pointing `--temp-input` at the right `hwmonN/tempN_input`.
@@ -183,8 +183,30 @@ interfaces, and neither declares report `0x10`:
 | 1 | media/system keys, keyboard, and the display on usage page `0xFF01` | **report `0x07`**, 63 bytes + ID, as both *feature* and *output* |
 
 Sending the `0x0407` frame to interface 0 "succeeds" (the USB transfer completes) but shows nothing.
-**The layout of the 63 bytes in report `0x07` is not known here yet.** Don't guess at it on real
-hardware: vendor reports can also carry configuration or firmware-update commands.
+
+Each refresh, about once a second, is **five 64-byte feature reports** (`HIDIOCSFEATURE` on Linux)
+sent 15 ms apart. Byte 0 is the report ID `07`, byte 1 the page number, and unlisted bytes are 0:
+
+| Page | Bytes | Meaning |
+|---|---|---|
+| 0 | 3, 4 | **temperature °C**, tens and ones |
+| 0 | 5 (high nibble) | copy of the usage tens digit |
+| 0 | 7 | blue arc, 0–12 |
+| 1 | 3, 4 | **CPU usage %**, tens and ones |
+| 1 | 6 | green bar, 0–6 |
+| 1 | 7 | constant `01` |
+| 2 | 3, 4 | constants `02 04` |
+| 3 | 2–5 | **CPU clock in MHz**, four digits |
+| 3 | 6 | orange bar, 0–9 |
+| 4 | 3, 4 | constants `09 09` |
+| 4 | 6 | fan icon: 0 still, 1–4 increasingly fast, 5 still with all blades lit |
+
+Numbers are one decimal digit per byte (the panel reads the low nibble), so usage and temperature
+stop at 99. How readings map to gauge levels is the host's choice; the scales here are our own.
+
+This table comes from the [protocol notes](https://github.com/SeasonalNet/aw5d-linux/blob/main/docs/protocol.md)
+of SeasonalNet/aw5d-linux, tested by its author on a real unit, and matches the descriptors above.
+Only the documented facts were used: that project is GPLv3, and none of its code is in this one.
 
 To read the descriptors of your own unit (this sends nothing to it):
 

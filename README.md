@@ -26,7 +26,8 @@ straight from the Linux kernel — so the screen just works, natively.
 ![the AW5D LCD driven from Linux](pictures/aw5d-lcd-on-linux.jpg)
 
 > Status: **working** on an iBUYPOWER unit (`3402:0407`, "CoolerMaster" variant)
-> on a Ryzen 7 7800X3D / Bazzite box. The three real readouts — temperature,
+> on a Ryzen 7 7800X3D / Bazzite box. The "Levelplay" variant (`3402:0406`) is
+> supported too, see [its protocol](RESEARCH.md#the-0x0406-variant). The three real readouts — temperature,
 > usage, clock — are exact. Contributions/other variants welcome.
 
 ## Why this exists
@@ -38,6 +39,9 @@ The full reverse-engineering story and the byte-level protocol are in
 [**RESEARCH.md**](RESEARCH.md).
 
 ## How it works (short version)
+
+*(This is the `3402:0407`. The `3402:0406` gets the same readings as five pages of
+feature report `0x07`; the driver picks the right one by itself.)*
 
 Each ~1 s the driver writes HID **output report `0x10`** (64 bytes) to the
 cooler's `hidraw` node:
@@ -62,8 +66,7 @@ library — no pip dependencies.
 
 ## Requirements
 
-- Linux with the cooler on USB (`lsusb` shows `ID 3402:0407`). The `3402:0406` is recognised but
-  **can't be driven yet**: it uses [a different protocol](RESEARCH.md#the-0x0406-variant)
+- Linux with the cooler on USB (`lsusb` shows `ID 3402:0407` or `ID 3402:0406`)
 - Python 3.8+
 - An AMD Ryzen box for the temperature sensor out of the box (`k10temp` /
   `zenpower`); Intel `coretemp` is also probed. Any CPU works if you point
@@ -145,7 +148,7 @@ aw5d-lcd --verbose
 Useful flags: `--interval SECONDS`, `--device /dev/hidrawN`,
 `--temp-input /sys/class/hwmon/hwmonN/tempN_input`, `--version`.
 
-`--device` only accepts a `hidraw` node from this cooler's vendor (`3402`) that declares report `0x10`, because
+`--device` only accepts a `hidraw` node from this cooler's vendor (`3402`) that declares a display report the driver knows, because
 `hidrawN` numbers move around and yesterday's cooler can be today's keyboard.
 
 On Bazzite/SteamOS the same actions are available via `just` — `just doctor`,
@@ -227,11 +230,15 @@ sockets (see [`systemd/aw5d-lcd.service`](systemd/aw5d-lcd.service)).
 ## Contributing
 
 Contributions welcome — especially **reports for other AW5-family variants**
-(`3402:0405` / `3402:0406`, or anything that isn't `3402:0407`). See
+(`3402:0405`, or anything that isn't `3402:0407` or `3402:0406`). See
 [CONTRIBUTING.md](CONTRIBUTING.md) for how to report a variant and the clean-room rule,
 and [RESEARCH.md](RESEARCH.md) for the protocol and how it was reverse-engineered.
 
 ## Prior art / thanks
+
+[`SeasonalNet/aw5d-linux`](https://github.com/SeasonalNet/aw5d-linux) is a separate Go project
+for the `3402:0406`. Its published protocol notes made support for that variant possible here
+(our implementation is independent; no code was copied).
 
 Same idea, other vendors — invaluable references while figuring this out:
 
