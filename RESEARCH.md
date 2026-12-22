@@ -166,11 +166,36 @@ them, so exact-match isn't needed).
 
 - **Custom-image / GIF "ScreenTime" mode** (a JPEG streamed over report `0x10`) is intentionally
   **out of scope** — only the firmware-drawn stock CPU gauge is implemented. PRs welcome.
-- **Other variants:** only PID `0x0407` ("CoolerMaster") is confirmed. The `0x0405`/`0x0406`
-  (1029/1030, "Levelplay") units almost certainly speak the same report but are **untested** — if
-  you have one, please open an issue with your `lsusb` line and whether the gauge lights up.
+- **Other variants:** only PID `0x0407` ("CoolerMaster") is confirmed. The `0x0406`
+  (1030, "Levelplay") uses a different report, see [below](#the-0x0406-variant). The `0x0405` is
+  **untested** — if you have one, please open an issue with your `lsusb` line and whether the gauge lights up.
 - **Non-AMD sensors:** temperature auto-detects `k10temp`/`zenpower`/`coretemp`; anything else
   works by pointing `--temp-input` at the right `hwmonN/tempN_input`.
+
+### The `0x0406` variant
+
+Report descriptors read from a real unit show a different design from the `0x0407`. It has **two**
+interfaces, and neither declares report `0x10`:
+
+| Interface | Contents | Writable reports |
+|---|---|---|
+| 0 | boot keyboard | keyboard LEDs only (output, no report ID) |
+| 1 | media/system keys, keyboard, and the display on usage page `0xFF01` | **report `0x07`**, 63 bytes + ID, as both *feature* and *output* |
+
+Sending the `0x0407` frame to interface 0 "succeeds" (the USB transfer completes) but shows nothing.
+**The layout of the 63 bytes in report `0x07` is not known here yet.** Don't guess at it on real
+hardware: vendor reports can also carry configuration or firmware-update commands.
+
+To read the descriptors of your own unit (this sends nothing to it):
+
+```sh
+for d in /sys/class/hidraw/hidraw*; do
+  grep -q ':00003402:' "$d/device/uevent" || continue
+  echo "== ${d##*/}"
+  grep -E '^HID_(ID|PHYS)=' "$d/device/uevent"
+  od -An -v -tx1 "$d/device/report_descriptor"
+done
+```
 
 ## How this was figured out (methodology & tools)
 

@@ -62,8 +62,8 @@ library — no pip dependencies.
 
 ## Requirements
 
-- Linux with the cooler on USB (`lsusb` shows `ID 3402:0407`, or `3402:0406` — auto-detected, but not
-  yet confirmed on hardware)
+- Linux with the cooler on USB (`lsusb` shows `ID 3402:0407`). The `3402:0406` is recognised but
+  **can't be driven yet**: it uses [a different protocol](RESEARCH.md#the-0x0406-variant)
 - Python 3.8+
 - An AMD Ryzen box for the temperature sensor out of the box (`k10temp` /
   `zenpower`); Intel `coretemp` is also probed. Any CPU works if you point
@@ -145,7 +145,7 @@ aw5d-lcd --verbose
 Useful flags: `--interval SECONDS`, `--device /dev/hidrawN`,
 `--temp-input /sys/class/hwmon/hwmonN/tempN_input`, `--version`.
 
-`--device` only accepts a `hidraw` node from this cooler's vendor (`3402`), because
+`--device` only accepts a `hidraw` node from this cooler's vendor (`3402`) that declares report `0x10`, because
 `hidrawN` numbers move around and yesterday's cooler can be today's keyboard.
 
 On Bazzite/SteamOS the same actions are available via `just` — `just doctor`,

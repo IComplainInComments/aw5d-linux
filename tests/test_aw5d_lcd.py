@@ -178,6 +178,33 @@ class FakeKernelTest(unittest.TestCase):
                  b"DRIVER=hid-generic\nHID_ID=" + ids.encode() + b"\nHID_NAME=" + name + b"\n")
 
 
+# Report descriptors read from a real 3402:0406 (interface 0: keyboard, 1: display).
+DESC_0406_KEYBOARD = bytes.fromhex("""
+    05 01 09 06 a1 01 05 07 19 e0 29 e7 15 00 25 01 75 01 95 08 81 02 95 01 75 08 81 01 95 05 75 01
+    05 08 19 01 29 05 91 02 95 01 75 03 91 01 95 06 75 08 15 00 26 ff 00 05 07 19 00 2a ff 00 81 00
+    c0""")
+DESC_0406_DISPLAY = bytes.fromhex("""
+    05 0c 09 01 a1 01 85 01 19 00 2a 80 03 15 00 26 80 03 95 01 75 10 81 00 c0 05 01 09 80 a1 01 85
+    02 19 81 29 83 15 00 25 01 75 01 95 03 81 02 95 05 81 01 c0 06 00 ff 09 01 a1 01 85 03 1a f1 00
+    2a f8 00 15 00 25 01 75 01 95 08 81 02 c0 05 01 09 06 a1 01 85 04 05 07 19 e0 29 e7 15 00 25 01
+    75 01 95 08 81 00 95 30 75 01 15 00 25 01 05 07 19 00 29 ff 81 02 c0 05 01 09 06 a1 01 85 05 95
+    38 75 01 15 00 25 01 05 07 19 30 29 67 81 02 c0 05 01 09 06 a1 01 85 06 95 38 75 01 15 00 25 01
+    05 07 19 68 29 9f 81 02 c0 06 01 ff 09 01 a1 01 85 07 09 03 15 00 26 ff 00 75 08 95 3f b1 02 09
+    04 15 00 26 ff 00 75 08 95 3f 91 02 c0""")
+DESC_REPORT_10 = bytes.fromhex("06 00 ff 09 01 a1 01 85 10 09 01 75 08 95 3f 91 02 c0")
+
+
+class DescriptorTest(unittest.TestCase):
+    def test_real_0406_descriptors(self):
+        self.assertEqual(a._writable_reports(DESC_0406_KEYBOARD), {("output", 0x08, 0)})
+        self.assertEqual(a._writable_reports(DESC_0406_DISPLAY),
+                         {("feature", 0xFF01, 7), ("output", 0xFF01, 7)})
+
+    def test_truncated_or_odd_descriptors_terminate(self):
+        for data in (b"", b"\xfe", b"\xfe\x02\x00\x01\x02\x91\x02", DESC_0406_DISPLAY[:-9], b"\x06"):
+            a._writable_reports(data)
+
+
 class DiscoveryTest(FakeKernelTest):
     COOLER = "0003:00003402:00000407"
 
@@ -186,12 +213,11 @@ class DiscoveryTest(FakeKernelTest):
         self.put_hidraw(3, self.COOLER)
         self.assertEqual(a.find_hidraw(), "/dev/hidraw3")
 
-    def test_finds_every_supported_product(self):
-        for n, pid in enumerate(a.PRODUCT_IDS):
-            with self.subTest(pid=f"{pid:04x}"):
-                self.put_hidraw(n, f"0003:00003402:{pid:08X}")
-                self.assertEqual(a.find_hidraw(), f"/dev/hidraw{n}")
-                shutil.rmtree(self.root + "/sys/class/hidraw")
+    def test_0406_picks_the_display_not_the_keyboard(self):
+        for n, desc in ((13, DESC_0406_KEYBOARD), (14, DESC_0406_DISPLAY)):
+            self.put_hidraw(n, "0003:00003402:00000406")
+            self.put(f"sys/class/hidraw/hidraw{n}/device/report_descriptor", desc)
+        self.assertEqual(a.find_hidraw(), "/dev/hidraw14")
 
     def test_same_vendor_but_unsupported_product_is_not_auto_selected(self):
         self.put_hidraw(0, "0003:00003402:00000405")
@@ -199,8 +225,9 @@ class DiscoveryTest(FakeKernelTest):
 
     def test_udev_rule_covers_every_supported_product(self):
         with open(os.path.join(ROOT, "udev", "99-aw5d-lcd.rules")) as fh:
-            ids = re.search(r'ATTRS\{idProduct\}=="([^"]+)"', fh.read()).group(1)
-        self.assertEqual({int(x, 16) for x in ids.split("|")}, set(a.PRODUCT_IDS))
+            rules = [line for line in fh if line.startswith("SUBSYSTEM")]
+        ids = re.findall(r'(?:idProduct}=="|0003:3402:)([0-9A-F]{4})', "".join(rules))
+        self.assertEqual({int(x, 16) for x in ids}, set(a.PRODUCT_IDS))
 
     def test_none_when_absent(self):
         self.put_hidraw(0, "0003:0000046D:0000C52B")
@@ -260,10 +287,11 @@ class SensorTest(FakeKernelTest):
 class OpenDeviceTest(FakeKernelTest):
     """Uses /dev/null as the character device; the fake tree decides what it 'is'."""
 
-    def identify(self, ids):
+    def identify(self, ids, descriptor=b""):
         st = os.stat("/dev/null")
-        self.put(f"sys/dev/char/{os.major(st.st_rdev)}:{os.minor(st.st_rdev)}/device/uevent",
-                 f"HID_ID={ids}\n")
+        hid_dir = f"sys/dev/char/{os.major(st.st_rdev)}:{os.minor(st.st_rdev)}/device"
+        self.put(hid_dir + "/uevent", f"HID_ID={ids}\n")
+        self.put(hid_dir + "/report_descriptor", descriptor)
 
     def test_refuses_an_ordinary_file_and_leaves_it_alone(self):
         path = self.put("notes.txt", "precious")
@@ -281,9 +309,15 @@ class OpenDeviceTest(FakeKernelTest):
         with self.assertRaises(OSError):
             a.open_device("/dev/null")
 
-    def test_accepts_the_cooler_and_untested_variants(self):
-        for pid in ("0407", "0406", "0405"):
-            self.identify(f"0003:00003402:0000{pid}")
+    def test_refuses_a_variant_that_does_not_declare_our_report(self):
+        for desc in (DESC_0406_KEYBOARD, DESC_0406_DISPLAY, b""):
+            self.identify("0003:00003402:00000406", desc)
+            with self.assertRaisesRegex(OSError, "does not accept report 0x10"):
+                a.open_device("/dev/null")
+
+    def test_accepts_the_cooler_and_variants_that_declare_our_report(self):
+        for pid, desc in (("0407", b""), ("0405", DESC_REPORT_10)):
+            self.identify(f"0003:00003402:0000{pid}", desc)
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 os.close(a.open_device("/dev/null"))
             self.assertEqual("untested variant" in out.getvalue(), pid == "0405")

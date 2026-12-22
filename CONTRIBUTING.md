@@ -4,7 +4,8 @@ Thanks for helping make the iBUYPOWER AW5 / AW5D usable on Linux!
 
 ## Reporting a new cooler variant
 
-Only PID `0x0407` ("CoolerMaster") is confirmed so far; `0x0406` is auto-detected too. If you have a
+Only PID `0x0407` ("CoolerMaster") is confirmed so far; `0x0406` uses a different
+protocol that isn't implemented yet. If you have a
 `0x0405` / `0x0406` ("Levelplay") or any other AW5-family unit, please open a
 **New device variant** issue with:
 
@@ -12,8 +13,8 @@ Only PID `0x0407` ("CoolerMaster") is confirmed so far; `0x0406` is auto-detecte
 - whether `python3 aw5d_lcd.py --list` detects it,
 - whether the gauge lights up with the correct temperature when you run it.
 
-Most variants almost certainly speak the same `report 0x10`; confirming lets us
-widen the supported PID list.
+Variants can differ: the `0x0406` has no `report 0x10` at all. `RESEARCH.md` shows how to read
+a device's report descriptor, which is the quickest way to tell.
 
 ## Dev notes
 
